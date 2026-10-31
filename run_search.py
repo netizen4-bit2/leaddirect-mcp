@@ -23,6 +23,11 @@ from lead_hunter import (
     save_leads_to_excel_and_csv,
     upsert_lead_to_excel_and_csv,
     EXPORT_HEADERS,
+    is_valid_email,
+    is_disallowed_domain,
+    sanitize_email,
+    DISALLOWED_DOMAINS,
+    EMAIL_REGEX,
 )
 
 
@@ -79,13 +84,7 @@ QUERIES = [
     'soil preparation equipment dealer Canada B2B wholesale',
 ]
 
-IGNORE_LIST = [
-    "linkedin.com", "facebook.com", "yellowpages", "agdealer.com",
-    "kijiji.ca", "youtube.com", "instagram.com", "twitter.com",
-    "wikipedia.org", "reddit.com", "amazon.ca", "amazon.com",
-    "ebay.com", "ebay.ca", "pinterest.com", "tiktok.com",
-    "google.com", "yelp.com", "bbb.org",
-]
+IGNORE_LIST = list(DISALLOWED_DOMAINS)
 
 
 def run_all_queries():
@@ -134,7 +133,7 @@ def run_all_queries():
                 except Exception:
                     continue
 
-                if not domain or any(ign in domain for ign in IGNORE_LIST):
+                if not domain or is_disallowed_domain(domain):
                     continue
                 if domain in existing_domains:
                     continue
@@ -152,12 +151,10 @@ def run_all_queries():
                     html = resp.text
 
                     # Emails
-                    emails = re.findall(
-                        r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+", html
-                    )
+                    emails = EMAIL_REGEX.findall(html)
                     valid_emails = [
-                        e for e in emails
-                        if not e.lower().endswith((".png", ".jpg", ".jpeg", ".svg", ".webp"))
+                        sanitize_email(e) for e in emails
+                        if is_valid_email(e)
                     ]
                     if valid_emails:
                         email = valid_emails[0]

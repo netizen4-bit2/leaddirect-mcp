@@ -24,7 +24,7 @@ When calling `find_distributors`, never pass plain or vague keywords (e.g., `"pa
 **[Target Niche + Location] + [1 to 2 Intent Anchors] + [Core Negative Filter]**
 
 - **Core Negative Filter (Anti-Directory):**
-  `-site:clutch.co -site:yelp.com -site:zoominfo.com -site:linkedin.com -site:apollo.io -site:yellowpages.com`
+  `-site:clutch.co -site:yelp.com -site:zoominfo.com -site:linkedin.com -site:apollo.io -site:yellowpages.com -site:bing.com -site:facebook.com`
 - **Distributor & Wholesaler Intent (Pick 1–2 phrases per query, do not paste all at once):**
   `("distributor" OR "wholesale")` or `("authorized dealer" OR "dealer portal")` or `("become a distributor" OR "wholesale inquiry")`
 - **Optional Contact Anchor (Append only if initial search is too broad):**

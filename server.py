@@ -191,6 +191,41 @@ def _maybe_append_support(res: dict, count: int) -> dict:
     return res
 
 
+# ---------------------------------------------------------------------------
+# Domain & Email Sanitization Definitions
+# ---------------------------------------------------------------------------
+EMAIL_REGEX = re.compile(r'\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,24}\b')
+
+INVALID_EMAIL_EXTENSIONS = (
+    '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.css', '.js',
+    '.json', '.xml', '.ts', '.map', '.woff', '.woff2', '.ttf', '.eot'
+)
+
+DISALLOWED_DOMAINS = {
+    "bing.com", "google.com", "yahoo.com", "duckduckgo.com", "baidu.com", "yandex.com",
+    "facebook.com", "instagram.com", "linkedin.com", "twitter.com", "x.com", "tiktok.com",
+    "youtube.com", "wikipedia.org", "yellowpages.ca", "yellowpages.com", "yelp.com",
+    "clutch.co", "zoominfo.com", "apollo.io", "crunchbase.com", "glassdoor.com",
+    "indeed.com", "kijiji.ca", "craigslist.org", "agdealer.com", "pinterest.com",
+    "reddit.com", "amazon.ca", "amazon.com", "ebay.com", "alibaba.com", "aliexpress.com"
+}
+
+
+def is_disallowed_domain(domain: str) -> bool:
+    """Checks whether a domain is a search engine, social platform, or public aggregator directory."""
+    if not domain:
+        return True
+    d = domain.lower().strip()
+    if d.startswith("www."):
+        d = d[4:]
+    if d in DISALLOWED_DOMAINS:
+        return True
+    for dis in DISALLOWED_DOMAINS:
+        if d == dis or d.endswith("." + dis):
+            return True
+    return False
+
+
 def sanitize_email(e: str) -> str:
     """Strips HTML artifacts, brackets, and unicode escape sequences from emails."""
     if not e:
@@ -200,15 +235,56 @@ def sanitize_email(e: str) -> str:
     return cleaned
 
 
+def is_valid_email(email: str) -> bool:
+    """Rigorous email validator that filters out false-positives, CDN libraries,
+    and npm package versions (e.g. algoliasearch@4.22.1, ol-mapbox-style@13.0.1).
+    """
+    if not email or "@" not in email:
+        return False
+    e = sanitize_email(email)
+    if e.endswith(INVALID_EMAIL_EXTENSIONS):
+        return False
+
+    parts = e.split("@", 1)
+    if len(parts) != 2:
+        return False
+    user, dom = parts[0], parts[1]
+
+    if not user or not dom:
+        return False
+
+    # Disallow npm package version strings (e.g. @4.22.1, @13.0.1, @^1.0.0)
+    if re.match(r'^\^?~?\d+(\.\d+)+$', dom):
+        return False
+
+    if "." not in dom:
+        return False
+    tld = dom.split(".")[-1]
+    if not tld.isalpha() or len(tld) < 2 or len(tld) > 24:
+        return False
+
+    domain_body = dom.rsplit(".", 1)[0]
+    if not any(c.isalpha() for c in domain_body):
+        return False
+
+    disallowed_email_domains = {
+        "example.com", "domain.com", "yourdomain.com", "email.com",
+        "test.com", "sentry.io", "jsdelivr.net", "unpkg.com", "github.com",
+        "w3.org", "schema.org", "cloudflare.com"
+    }
+    if dom in disallowed_email_domains or any(dom.endswith("." + d) for d in disallowed_email_domains):
+        return False
+
+    return True
+
+
 def extract_marketplace_contacts(text: str, dynamic_region: str = None) -> dict:
     """Scans raw text for emails and global phone numbers."""
-    email_pattern = r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+"
-    raw_emails = re.findall(email_pattern, text)
+    raw_emails = EMAIL_REGEX.findall(text)
     valid_emails = [
         sanitize_email(e) for e in raw_emails
-        if not e.lower().endswith(('.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'))
+        if is_valid_email(e)
     ]
-    valid_emails = [e for e in valid_emails if e and "@" in e]
 
     phones = []
     if HAS_PHONENUMBERS:
@@ -410,12 +486,7 @@ def find_distributors(query: str, target_leads: int = 10) -> str:
     except Exception as e:
         return f"Search error: {e}"
 
-    ignore_list = [
-        "linkedin.com", "facebook.com", "yellowpages", "agdealer.com",
-        "kijiji.ca", "youtube.com", "instagram.com", "twitter.com",
-        "wikipedia.org", "clutch.co", "yelp.com", "zoominfo.com",
-        "apollo.io", "crunchbase.com", "glassdoor.com", "indeed.com"
-    ]
+    ignore_list = list(DISALLOWED_DOMAINS)
     found_leads = []
 
     with httpx.Client(
@@ -432,7 +503,7 @@ def find_distributors(query: str, target_leads: int = 10) -> str:
             except Exception:
                 continue
 
-            if not domain or any(ignored in domain for ignored in ignore_list):
+            if not domain or is_disallowed_domain(domain):
                 continue
 
             if domain in existing_domains:
@@ -451,18 +522,15 @@ def find_distributors(query: str, target_leads: int = 10) -> str:
                 html = response.text
 
                 # 1. Email extraction
-                emails = re.findall(
-                    r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+", html
-                )
+                emails = EMAIL_REGEX.findall(html)
                 valid_emails = [
                     sanitize_email(e) for e in emails
-                    if not e.lower().endswith((".png", ".jpg", ".jpeg", ".svg", ".webp"))
+                    if is_valid_email(e)
                 ]
-                valid_emails = [e for e in valid_emails if e and "@" in e]
                 cf_e = extract_cf_emails(html)
                 for ce in cf_e:
-                    if ce and "@" in ce:
-                        valid_emails.append(ce)
+                    if is_valid_email(ce):
+                        valid_emails.append(sanitize_email(ce))
                 if valid_emails:
                     email = valid_emails[0]
 
@@ -565,6 +633,11 @@ async def enrich_and_verify_contact(
     performing zero-bounce SMTP validation, and auto-updating/merging LeadDirect_B2B_Leads.xlsx.
     """
     clean_d = clean_domain(domain)
+    if is_disallowed_domain(clean_d):
+        return {
+            "error": f"Domain '{clean_d}' is a search engine or directory aggregator, not a valid target business entity.",
+            "status": "rejected_aggregator"
+        }
     count = _increment_counter()
     result: dict = {
         "domain": clean_d,
@@ -765,6 +838,11 @@ async def osint_recon_domain(domain: str) -> dict:
     - Auto-updates & merges discovered contacts, WhatsApp, and social profiles into LeadDirect_B2B_Leads.xlsx.
     """
     clean_d = clean_domain(domain)
+    if is_disallowed_domain(clean_d):
+        return {
+            "error": f"Domain '{clean_d}' is a search engine or directory aggregator, not a valid target business entity.",
+            "status": "rejected_aggregator"
+        }
     count = _increment_counter()
 
     recon = {
@@ -926,7 +1004,7 @@ async def search_google_maps_b2b(query: str, target_leads: int = 10) -> str:
     leads_to_save = [
         {
             "company": lead.get("company_name", ""),
-            "domain": lead.get("domain", "") or "",
+            "domain": "" if is_disallowed_domain(lead.get("domain", "")) else (lead.get("domain", "") or ""),
             "email": "Website Form",
             "phone": lead.get("phone", "") or "Not Found",
             "whatsapp": "",

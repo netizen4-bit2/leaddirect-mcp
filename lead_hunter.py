@@ -36,8 +36,46 @@ except ImportError:
 # ---------------------------------------------------------------------------
 # Constants & Regex Definitions
 # ---------------------------------------------------------------------------
-EMAIL_REGEX = re.compile(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}')
-INVALID_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.css', '.js')
+EMAIL_REGEX = re.compile(r'\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,24}\b')
+
+INVALID_EMAIL_EXTENSIONS = (
+    '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.css', '.js',
+    '.json', '.xml', '.ts', '.map', '.woff', '.woff2', '.ttf', '.eot'
+)
+INVALID_EXTENSIONS = INVALID_EMAIL_EXTENSIONS
+
+DISALLOWED_DOMAINS = {
+    "bing.com", "google.com", "yahoo.com", "duckduckgo.com", "baidu.com", "yandex.com",
+    "facebook.com", "instagram.com", "linkedin.com", "twitter.com", "x.com", "tiktok.com",
+    "youtube.com", "wikipedia.org", "yellowpages.ca", "yellowpages.com", "yelp.com",
+    "clutch.co", "zoominfo.com", "apollo.io", "crunchbase.com", "glassdoor.com",
+    "indeed.com", "kijiji.ca", "craigslist.org", "agdealer.com", "pinterest.com",
+    "reddit.com", "amazon.ca", "amazon.com", "ebay.com", "alibaba.com", "aliexpress.com"
+}
+
+
+def is_disallowed_domain(domain: str) -> bool:
+    """Checks whether a domain is a search engine, social platform, or public aggregator directory."""
+    if not domain:
+        return False
+    d = domain.lower().strip()
+    if d.startswith("www."):
+        d = d[4:]
+    if d in DISALLOWED_DOMAINS:
+        return True
+    for dis in DISALLOWED_DOMAINS:
+        if d == dis or d.endswith("." + dis):
+            return True
+    return False
+
+
+def sanitize_email(e: str) -> str:
+    """Strips HTML artifacts, brackets, and unicode escape sequences from emails."""
+    if not e:
+        return ""
+    cleaned = re.sub(r"^(u003e|[<>'\"]|mailto:)", "", e, flags=re.IGNORECASE)
+    cleaned = re.sub(r"[<>'\"]$", "", cleaned).strip().lower()
+    return cleaned
 
 # Hardened phone number regex
 PHONE_REGEX = re.compile(
@@ -234,9 +272,46 @@ def extract_cf_emails(html: str) -> list[str]:
 
 
 def is_valid_email(email: str) -> bool:
-    """Filter out image assets or scripts matching email regex."""
-    clean = email.strip().lower()
-    return not clean.endswith(INVALID_EXTENSIONS) and "@" in clean
+    """Rigorous email validator that filters out false-positives, CDN libraries,
+    and npm package versions (e.g. algoliasearch@4.22.1, ol-mapbox-style@13.0.1).
+    """
+    if not email or "@" not in email:
+        return False
+    e = sanitize_email(email)
+    if e.endswith(INVALID_EMAIL_EXTENSIONS):
+        return False
+
+    parts = e.split("@", 1)
+    if len(parts) != 2:
+        return False
+    user, dom = parts[0], parts[1]
+
+    if not user or not dom:
+        return False
+
+    # Disallow npm package version strings (e.g. @4.22.1, @13.0.1, @^1.0.0)
+    if re.match(r'^\^?~?\d+(\.\d+)+$', dom):
+        return False
+
+    if "." not in dom:
+        return False
+    tld = dom.split(".")[-1]
+    if not tld.isalpha() or len(tld) < 2 or len(tld) > 24:
+        return False
+
+    domain_body = dom.rsplit(".", 1)[0]
+    if not any(c.isalpha() for c in domain_body):
+        return False
+
+    disallowed_email_domains = {
+        "example.com", "domain.com", "yourdomain.com", "email.com",
+        "test.com", "sentry.io", "jsdelivr.net", "unpkg.com", "github.com",
+        "w3.org", "schema.org", "cloudflare.com"
+    }
+    if dom in disallowed_email_domains or any(dom.endswith("." + d) for d in disallowed_email_domains):
+        return False
+
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -746,6 +821,9 @@ async def scrape_google_maps_b2b(query: str, target_leads: int = 10) -> list[dic
                         website = await web_link.first.get_attribute('href')
 
                     domain = urlparse(website).netloc.replace('www.', '').lower() if website else None
+                    if domain and is_disallowed_domain(domain):
+                        domain = None
+                        website = None
 
                     # Extract category, address, phone from text lines
                     category = None
@@ -865,6 +943,7 @@ def upsert_lead_to_excel_and_csv(leads_or_lead: list[dict] | dict, excel_path: s
     csv_file = csv_path or os.environ.get("LEADDIRECT_CSV_OUTPUT") or os.path.join(output_dir, "leads_output.csv")
 
     leads = leads_or_lead if isinstance(leads_or_lead, list) else [leads_or_lead]
+    leads = [l for l in leads if not (l.get("domain") and is_disallowed_domain(l.get("domain")))]
     today_str = str(datetime.date.today())
 
     # --- 1. Update / Merge Excel ---
