@@ -7,7 +7,7 @@ import json
 import asyncio
 import inspect
 import unicodedata
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urljoin
 import httpx
 import dns.resolver
 import dns.asyncresolver
@@ -207,7 +207,10 @@ DISALLOWED_DOMAINS = {
     "youtube.com", "wikipedia.org", "yellowpages.ca", "yellowpages.com", "yelp.com",
     "clutch.co", "zoominfo.com", "apollo.io", "crunchbase.com", "glassdoor.com",
     "indeed.com", "kijiji.ca", "craigslist.org", "agdealer.com", "pinterest.com",
-    "reddit.com", "amazon.ca", "amazon.com", "ebay.com", "alibaba.com", "aliexpress.com"
+    "reddit.com", "amazon.ca", "amazon.com", "ebay.com", "alibaba.com", "aliexpress.com",
+    "europages.co.uk", "europages.com", "europages.de", "kompass.com", "wlw.de",
+    "gelbeseiten.de", "dnb.com", "thomasnet.com", "truckscout24.com", "truckscout24.de",
+    "machineryzone.com", "autoline.info", "made-in-china.com"
 }
 
 
@@ -557,6 +560,65 @@ def find_distributors(query: str, target_leads: int = 10) -> str:
                 if not whatsapp and socials.get("whatsapp"):
                     whatsapp = socials["whatsapp"][0]
 
+                # If no email on homepage, probe localized contact / legal subpages (/impressum, /kontakt, etc.)
+                if email == "Website Form":
+                    try:
+                        soup = BeautifulSoup(html, "html.parser")
+                        contact_candidates = []
+                        for a in soup.find_all("a", href=True):
+                            href = a["href"].strip()
+                            href_l = href.lower()
+                            if any(k in href_l for k in ["kontakt", "impressum", "contact", "about", "contacto", "contatti", "iletisim"]):
+                                full_link = urljoin(f"https://{domain}", href)
+                                if full_link not in contact_candidates:
+                                    contact_candidates.append(full_link)
+                        
+                        fallback_paths = ["/contact", "/kontakt", "/impressum", "/about", "/contacto", "/contatti", "/iletisim"]
+                        for fp in fallback_paths:
+                            full_fp = urljoin(f"https://{domain}", fp)
+                            if full_fp not in contact_candidates:
+                                contact_candidates.append(full_fp)
+
+                        for sub_url in contact_candidates[:4]:
+                            try:
+                                sub_resp = client.get(sub_url, timeout=5.0)
+                                if sub_resp.status_code == 200:
+                                    sub_html = sub_resp.text
+                                    sub_emails = EMAIL_REGEX.findall(sub_html)
+                                    sub_valid = [sanitize_email(e) for e in sub_emails if is_valid_email(e)]
+                                    for ce in extract_cf_emails(sub_html):
+                                        if is_valid_email(ce):
+                                            sub_valid.append(sanitize_email(ce))
+                                    if sub_valid and email == "Website Form":
+                                        email = sub_valid[0]
+
+                                    if phone == "Not Found":
+                                        sub_p = extract_phone_numbers(sub_html)
+                                        if sub_p:
+                                            phone = sub_p[0]
+
+                                    if not whatsapp:
+                                        sub_wa = extract_whatsapp(sub_html)
+                                        if sub_wa:
+                                            whatsapp = sub_wa
+
+                                    sub_soc = extract_social_links(sub_html)
+                                    if not fb_url and sub_soc.get("facebook"):
+                                        fb_url = sub_soc["facebook"][0]
+                                    if not ig_url and sub_soc.get("instagram"):
+                                        ig_url = sub_soc["instagram"][0]
+                                    if not li_url and sub_soc.get("linkedin"):
+                                        li_url = sub_soc["linkedin"][0]
+                                    if not tt_url and sub_soc.get("tiktok"):
+                                        tt_url = sub_soc["tiktok"][0]
+
+                                    if email != "Website Form":
+                                        break
+                            except Exception:
+                                continue
+                    except Exception:
+                        pass
+
                 # 5. Social Search Fallback if missing
                 if not fb_url and not ig_url and not li_url and not whatsapp:
                     fallback = search_social_fallback(title, domain)
@@ -722,7 +784,7 @@ async def enrich_and_verify_contact(
         follow_redirects=True,
         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
     ) as client:
-        for path in ("", "/contact", "/contact-us", "/about", "/about-us", "/team"):
+        for path in ("", "/contact", "/contact-us", "/about", "/about-us", "/team", "/kontakt", "/impressum"):
             url = f"https://{clean_d}{path}" if path else target_url
             try:
                 resp = await client.get(url)
@@ -907,7 +969,7 @@ async def osint_recon_domain(domain: str) -> dict:
             follow_redirects=True,
             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
         ) as client:
-            for path in ("", "/contact", "/contact-us", "/about", "/about-us"):
+            for path in ("", "/contact", "/contact-us", "/about", "/about-us", "/kontakt", "/impressum"):
                 resp = await client.get(f"https://{clean_d}{path}")
                 if resp.status_code == 200:
                     soup = BeautifulSoup(resp.text, "html.parser")
@@ -1005,13 +1067,13 @@ async def search_google_maps_b2b(query: str, target_leads: int = 10) -> str:
         {
             "company": lead.get("company_name", ""),
             "domain": "" if is_disallowed_domain(lead.get("domain", "")) else (lead.get("domain", "") or ""),
-            "email": "Website Form",
+            "email": lead.get("email", "") or "Website Form",
             "phone": lead.get("phone", "") or "Not Found",
-            "whatsapp": "",
-            "facebook": "",
-            "instagram": "",
-            "linkedin": "",
-            "tiktok": "",
+            "whatsapp": lead.get("whatsapp", "") or "",
+            "facebook": lead.get("facebook", "") or "",
+            "instagram": lead.get("instagram", "") or "",
+            "linkedin": lead.get("linkedin", "") or "",
+            "tiktok": lead.get("tiktok", "") or "",
             "address": lead.get("address", "") or "Not Found",
             "category": lead.get("category", "") or "Not Found",
         }
@@ -1019,14 +1081,15 @@ async def search_google_maps_b2b(query: str, target_leads: int = 10) -> str:
     ]
     excel_path, csv_path = save_leads_to_excel_and_csv(leads_to_save)
 
-    md = "| Company Name | Domain | Phone | Address | Category |\n|---|---|---|---|---|\n"
+    md = "| Company Name | Domain | Email | Phone | WhatsApp | Category |\n|---|---|---|---|---|---|\n"
     for lead in leads:
         c_name = lead.get("company_name", "Unknown")
         domain = lead.get("domain") or "Not Found"
+        email_disp = lead.get("email") or "Website Form"
         phone = lead.get("phone") or "Not Found"
-        addr = lead.get("address") or "Not Found"
+        wa_disp = lead.get("whatsapp") or "—"
         cat = lead.get("category") or "Not Found"
-        md += f"| {c_name} | {domain} | {phone} | {addr} | {cat} |\n"
+        md += f"| {c_name} | {domain} | {email_disp} | {phone} | {wa_disp} | {cat} |\n"
 
     md += (
         f"\n\n---\n"

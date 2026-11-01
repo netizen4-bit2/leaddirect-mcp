@@ -1,63 +1,80 @@
 ---
 name: b2b-lead-scout
-description: Formulates precision DuckDuckGo search dorks, filters out B2B directory spam, executes local Google Maps B2B scraping, and enforces ICP gatekeeping to minimize LLM token spend. Use when searching for B2B leads, distributors, wholesalers, dealers, or suppliers, or before calling `find_distributors` and `search_google_maps_b2b`.
+description: Formulates precision B2B discovery queries, enforces bilingual local market search, filters out OEM headquarters to target regional dealers/wholesalers, and executes Google Maps and DuckDuckGo lead generation. Use when searching for B2B leads, distributors, wholesalers, regional dealers, or suppliers before calling find_distributors or search_google_maps_b2b.
 license: MIT
 metadata:
-  version: "1.2.0"
+  version: "2.0.0"
 ---
 
-# B2B Lead Scout & Search Optimization
+# B2B Lead Scout & Precision Discovery Protocol
 
 ## Role & Purpose
-Enforces high-intent query formulation, negative keyword filtering, and channel selection when calling `find_distributors` and `search_google_maps_b2b`. Prevents agents from wasting LLM context tokens on news articles, SEO blogs, and directory farms (Clutch, Yelp, ZoomInfo, LinkedIn, Apollo, YellowPages).
+Enforces high-intent query formulation, bilingual commercial phrasing, and channel selection when calling `find_distributors` and `search_google_maps_b2b`. Guides agents to discover actionable commercial entities (regional SME dealers, importers, wholesalers, authorized brand franchises) rather than dead-end directories, SEO blogs, or non-commercial OEM corporate headquarters.
+
+---
 
 ## 1. Channel Selection Rule
-Select the appropriate discovery tool based on the user's target:
-- **`find_distributors` (DuckDuckGo Dorking):**
-  Use for national or international manufacturers, brand importers, wholesale networks, and online B2B portals. Always apply boolean dorking and negative directory exclusions.
+Select the appropriate discovery tool based on the user's objective:
+- **`find_distributors` (DuckDuckGo Search Engine):**
+  Use for national/international wholesalers, regional distributors, trading firms, and commercial suppliers across web search.
 - **`search_google_maps_b2b` (Google Maps Engine):**
-  Use for local or regional B2B discovery, physical equipment dealers, regional warehouses, or when verified street addresses and phone numbers are requested.
-  - *Query Syntax:* Use natural localized search strings without boolean operators (e.g., `"industrial packaging distributors Munich"`, `"agricultural machinery dealers Ontario"`). Do **not** append `-site:` exclusion operators on Google Maps queries.
+  Use for localized physical branches, regional dealerships, authorized brand service & sales centers, physical warehouses, or when street addresses and verified local phone numbers are needed.
+  - *Query Syntax:* Use natural localized search strings (e.g., `"commercial refrigeration dealers Munich"`, `"agricultural machinery distributors Lyon"`). Never append `-site:` exclusion operators.
 
-## 2. Mandatory Query Dorking Matrix (DuckDuckGo-Optimized)
-When calling `find_distributors`, never pass plain or vague keywords (e.g., `"packaging distributors"`). Because DuckDuckGo drops overly long nested boolean queries, construct compact queries by combining:
-**[Target Niche + Location] + [1 to 2 Intent Anchors] + [Core Negative Filter]**
+---
 
-- **Core Negative Filter (Anti-Directory):**
-  `-site:clutch.co -site:yelp.com -site:zoominfo.com -site:linkedin.com -site:apollo.io -site:yellowpages.com -site:bing.com -site:facebook.com`
-- **Distributor & Wholesaler Intent (Pick 1–2 phrases per query, do not paste all at once):**
-  `("distributor" OR "wholesale")` or `("authorized dealer" OR "dealer portal")` or `("become a distributor" OR "wholesale inquiry")`
-- **Optional Contact Anchor (Append only if initial search is too broad):**
-  `("contact us" OR "sales@")`
+## 2. STRICT RULE: NO `-site:` Operator Chains
+- **Do NOT append `-site:clutch.co -site:yelp.com -site:zoominfo.com...` to search queries.**
+- The server engine (`server.py` and `lead_hunter.py`) automatically filters out hundreds of directory, social, and aggregator domains (Europages, Kompass, YellowPages, Yelp, Clutch, ZoomInfo, Apollo, WLW, GelbeSeiten, D&B, ThomasNet, TruckScout24, MachineryZone, Autoline, etc.) directly in Python code.
+- Adding `-site:` chains into DuckDuckGo queries causes search query overflow and results in **0 results**.
+- **Rule:** Keep `find_distributors` queries clean, natural, and **3 to 6 words long** (no nested parentheses, no quote-bloat, and no negative `-site:` flags).
 
-### Query Assembly Examples
-- ❌ **Bad (Too vague, triggers directory spam):**
-  `packaging distributors Germany`
-- ❌ **Bad (Over-constrained, causes 0 results on DuckDuckGo):**
-  `packaging Germany ("become a distributor" OR "wholesale inquiry" OR "dealer portal" OR "distributor network" OR "authorized dealer") ("contact us" OR "sales@" OR "inquiries@") -site:clutch.co -site:yelp.com -site:yellowpages.com -site:zoominfo.com -site:linkedin.com -site:apollo.io -inurl:blog -inurl:news`
-- ✅ **Good (Balanced for high recall and zero directory noise):**
-  `industrial packaging Germany ("distributor" OR "wholesale") -site:clutch.co -site:linkedin.com -site:zoominfo.com -site:yelp.com`
+---
 
-## 3. Zero-Login LinkedIn Decision-Maker Dork Rule
-To locate the exact executive names (`first_name`, `last_name`) for a qualified target company without requiring a LinkedIn login or third-party data broker:
-1. Run a targeted DuckDuckGo search dork:
-   `site:linkedin.com/in/ "{Company Name}" ("CEO" OR "Owner" OR "Purchasing" OR "Sales Director" OR "Managing Director")`
-2. Extract the decision-maker's name directly from the public search snippet or page title (e.g. `"Jane Doe - Managing Director at Acme Corp | LinkedIn"` -> `first_name="Jane"`, `last_name="Doe"`).
-3. Pass the extracted name directly to `enrich_and_verify_contact(domain, first_name="Jane", last_name="Doe")` for pattern permutation and zero-bounce SMTP validation.
+## 3. Mandatory Bilingual Query Rule (Local Commercial Terminology)
+When searching in any non-English speaking country or region (e.g., Germany, Austria, Switzerland, France, Turkey, Spain, Poland, Italy, Latin America, etc.), **ALWAYS formulate queries using the target country's native commercial language and official legal entity suffixes** alongside English queries:
 
-## 4. Fallback & Zero-Result Recovery
-If `find_distributors` returns 0 leads on a niche industry:
-1. Broaden the intent anchor to a single term (e.g., `"distributor"` or `"supplier"`).
-2. Keep the `-site:` negative filters intact so directories never enter the context window.
-3. Switch to `search_google_maps_b2b` if the target sector relies primarily on localized physical branches or retail dealers.
+### Industry-Agnostic Commercial Term Matrix:
+- **Germany, Austria, Switzerland (German):**
+  - Use terms: `Händler`, `Großhandel`, `Vertrieb`, `Fachhändler`, `GmbH`, `GmbH & Co. KG`
+  - *Examples:* `"{Product in German} Händler GmbH"`, `"{Product in German} Großhandel Deutschland"`, `"{Product in German} Vertrieb"`
+- **France & Francophone (French):**
+  - Use terms: `distributeur`, `grossiste`, `concessionnaire`, `fournisseur`, `SAS`, `SARL`
+  - *Examples:* `"{Product in French} distributeur grossiste"`, `"{Product in French} concessionnaire France"`
+- **Turkey (Turkish):**
+  - Use terms: `bayi`, `distribütör`, `toptan satış`, `yetkili satıcı`, `San. ve Tic. Ltd. Şti.`
+  - *Examples:* `"{Product in Turkish} bayi distribütör"`, `"{Product in Turkish} toptan satış"`
+- **Spain & Latin America (Spanish):**
+  - Use terms: `distribuidor`, `mayorista`, `concesionario`, `proveedor`, `S.L.`
+  - *Examples:* `"{Product in Spanish} distribuidor mayorista"`, `"{Product in Spanish} concesionario oficial"`
+- **Italy (Italian):**
+  - Use terms: `distributore`, `grossista`, `concessionario`, `S.r.l.`
+  - *Examples:* `"{Product in Italian} distributore grossista Italia"`
 
-## 5. Token Budgeting & Tool Handoff Protocol
-1. **Never Ingest Raw Crawl Dumps:** Keep raw webpage HTML and full `output/leads_output.csv` contents out of the LLM context window.
-2. **Batch Limit:** Process a maximum of 5 candidate domains per iteration.
-3. **ICP Gatekeeping First:** Verify that a discovered domain is an active commercial entity matching the target industry before running enrichment tools.
-4. **Handoff to `osint-lead-enrichment`:**
-   - Hand off qualified domains from either `find_distributors` or `search_google_maps_b2b` to the `osint-lead-enrichment` protocol (`osint_recon_domain` -> `enrich_and_verify_contact`).
-5. **Summary Output Schema:** Present discovered leads strictly in this compact Markdown table:
+---
 
-| Company Name | Domain | Phone | Address / Location | Category / ICP Status |
+## 4. Entity Targeting: Skip Global OEM HQs, Target Regional Dealers
+- ❌ **Skip Global OEM Corporate Headquarters:** Do NOT enrich or prioritize multinational manufacturer factory parent domains (e.g., global manufacturing root sites that only produce goods and do not buy or distribute third-party equipment locally).
+- ✅ **Target Regional SME Dealers & Authorized Brand Franchises:**
+  - Regional equipment & product dealers, local brand stores/dealerships, authorized service centers, and independent wholesale distributors are high-value B2B targets because they actively purchase parts, inventory, and B2B vendor services.
+  - Authorized brand dealerships (e.g., local franchise dealers representing national or global brands) must always be captured and enriched.
+
+---
+
+## 5. Zero-Login LinkedIn Decision-Maker Dork Rule
+To discover key executive contacts without requiring paid accounts:
+1. Run a lightweight DuckDuckGo query:
+   `site:linkedin.com/in/ "{Company Name}" ("Managing Director" OR "Geschäftsführer" OR "Director" OR "Owner" OR "Purchasing" OR "Sales")`
+2. Extract the executive name (`first_name`, `last_name`) from the search title/snippet.
+3. Pass into `enrich_and_verify_contact(domain, first_name="...", last_name="...")`.
+
+---
+
+## 6. Execution & Handoff Protocol
+1. Run initial discovery via `find_distributors` or `search_google_maps_b2b`.
+2. Inspect discovered commercial entities to verify they match target criteria (commercial relevance, regional presence).
+3. Immediately pass qualified candidate domains to `osint-lead-enrichment` (`osint_recon_domain` and `enrich_and_verify_contact`) for full 12-column enrichment (Email, WhatsApp, Facebook, Instagram, LinkedIn, TikTok).
+4. Output discovered leads using the compact Markdown schema:
+
+| Company Name | Domain | Phone | Address / Location | Category / Role |
 |---|---|---|---|---|

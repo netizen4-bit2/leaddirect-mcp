@@ -50,14 +50,17 @@ DISALLOWED_DOMAINS = {
     "youtube.com", "wikipedia.org", "yellowpages.ca", "yellowpages.com", "yelp.com",
     "clutch.co", "zoominfo.com", "apollo.io", "crunchbase.com", "glassdoor.com",
     "indeed.com", "kijiji.ca", "craigslist.org", "agdealer.com", "pinterest.com",
-    "reddit.com", "amazon.ca", "amazon.com", "ebay.com", "alibaba.com", "aliexpress.com"
+    "reddit.com", "amazon.ca", "amazon.com", "ebay.com", "alibaba.com", "aliexpress.com",
+    "europages.co.uk", "europages.com", "europages.de", "kompass.com", "wlw.de",
+    "gelbeseiten.de", "dnb.com", "thomasnet.com", "truckscout24.com", "truckscout24.de",
+    "machineryzone.com", "autoline.info", "made-in-china.com"
 }
 
 
 def is_disallowed_domain(domain: str) -> bool:
     """Checks whether a domain is a search engine, social platform, or public aggregator directory."""
     if not domain:
-        return False
+        return True
     d = domain.lower().strip()
     if d.startswith("www."):
         d = d[4:]
@@ -615,7 +618,9 @@ async def scrape_company_data(base_url: str, p_browser=None) -> dict:
         urljoin(clean_base, '/about'),
         urljoin(clean_base, '/about-us'),
         urljoin(clean_base, '/team'),
-        urljoin(clean_base, '/staff')
+        urljoin(clean_base, '/staff'),
+        urljoin(clean_base, '/kontakt'),
+        urljoin(clean_base, '/impressum'),
     ]
 
     emails = set()
@@ -825,6 +830,23 @@ async def scrape_google_maps_b2b(query: str, target_leads: int = 10) -> list[dic
                         domain = None
                         website = None
 
+                    # Auto-Resolve missing domain via fast DuckDuckGo fallback
+                    if not domain:
+                        try:
+                            from ddgs import DDGS
+                            loc_term = query.split()[-1] if query.split() else ""
+                            fb_query = f'"{name}" {loc_term}'.strip()
+                            ddg_res = list(DDGS().text(fb_query, max_results=4))
+                            for r in ddg_res:
+                                href = r.get("href") or ""
+                                cand = urlparse(href).netloc.replace("www.", "").lower()
+                                if cand and not is_disallowed_domain(cand):
+                                    domain = cand
+                                    website = f"https://{cand}"
+                                    break
+                        except Exception:
+                            pass
+
                     # Extract category, address, phone from text lines
                     category = None
                     address = None
@@ -844,16 +866,81 @@ async def scrape_google_maps_b2b(query: str, target_leads: int = 10) -> list[dic
                                 if is_valid_phone(cand):
                                     phone = cand
 
+                    # Immediate Tier-1 static enrichment on discovered domain
+                    email_val = ""
+                    wa_val = ""
+                    fb_val = ""
+                    ig_val = ""
+                    li_val = ""
+                    tt_val = ""
+
+                    if domain:
+                        try:
+                            clean_site = website or f"https://{domain}"
+                            sub_paths = ["", "/contact", "/kontakt", "/impressum", "/about"]
+                            found_emails = set()
+                            for sp in sub_paths:
+                                sub_url = urljoin(clean_site, sp) if sp else clean_site
+                                status_code, html = await fetch_tier1_static(sub_url, timeout=6)
+                                if html:
+                                    soup = BeautifulSoup(html, "html.parser")
+                                    text = soup.get_text(separator=" ", strip=True)
+                                    # Emails
+                                    for e in EMAIL_REGEX.findall(html + " " + text):
+                                        if is_valid_email(e):
+                                            found_emails.add(e.lower())
+                                    for a in soup.find_all("a", href=True):
+                                        href = a["href"].strip()
+                                        if href.lower().startswith("mailto:"):
+                                            raw_mail = href.split(":", 1)[-1].split("?")[0].strip()
+                                            if is_valid_email(raw_mail):
+                                                found_emails.add(raw_mail.lower())
+                                    for cf_e in extract_cf_emails(html):
+                                        if is_valid_email(cf_e):
+                                            found_emails.add(cf_e.lower())
+
+                                    # Phones (if not already extracted from Maps card)
+                                    if not phone:
+                                        extracted_p = extract_phone_numbers(html, text)
+                                        if extracted_p:
+                                            phone = extracted_p[0]
+
+                                    # WhatsApp
+                                    if not wa_val:
+                                        wa_cand = extract_whatsapp(html + " " + text)
+                                        if wa_cand:
+                                            wa_val = wa_cand
+
+                                    # Socials
+                                    soc = extract_social_links(html)
+                                    if not fb_val and soc.get("facebook"):
+                                        fb_val = soc["facebook"][0]
+                                    if not ig_val and soc.get("instagram"):
+                                        ig_val = soc["instagram"][0]
+                                    if not li_val and soc.get("linkedin"):
+                                        li_val = soc["linkedin"][0]
+                                    if not tt_val and soc.get("tiktok"):
+                                        tt_val = soc["tiktok"][0]
+
+                                    if found_emails and phone and wa_val and (fb_val or li_val):
+                                        break
+                            if found_emails:
+                                prioritized = [e for e in found_emails if any(p in e for p in ["info@", "contact@", "sales@", "kontakt@", "office@"])]
+                                email_val = prioritized[0] if prioritized else list(found_emails)[0]
+                        except Exception:
+                            pass
+
                     results.append({
                         "company_name": name,
                         "website_url": website,
                         "domain": domain,
+                        "email": email_val or "Website Form",
                         "phone": phone,
-                        "whatsapp": "",
-                        "facebook": "",
-                        "instagram": "",
-                        "linkedin": "",
-                        "tiktok": "",
+                        "whatsapp": wa_val,
+                        "facebook": fb_val,
+                        "instagram": ig_val,
+                        "linkedin": li_val,
+                        "tiktok": tt_val,
                         "address": address,
                         "category": category
                     })
