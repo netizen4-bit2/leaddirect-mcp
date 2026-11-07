@@ -53,7 +53,13 @@ DISALLOWED_DOMAINS = {
     "reddit.com", "amazon.ca", "amazon.com", "ebay.com", "alibaba.com", "aliexpress.com",
     "europages.co.uk", "europages.com", "europages.de", "kompass.com", "wlw.de",
     "gelbeseiten.de", "dnb.com", "thomasnet.com", "truckscout24.com", "truckscout24.de",
-    "machineryzone.com", "autoline.info", "made-in-china.com"
+    "machineryzone.com", "autoline.info", "made-in-china.com",
+    # Regional Balkan, Serbian & European business directories / classifieds
+    "aladin.info", "srbija.aladin.info", "beograd.pro", "leskovac.rs",
+    "privredni-imenik.com", "poslovne-strane.com", "yellowpages.rs",
+    "nadji.info", "mojakompanija.com", "portal-srbija.com", "ekapija.com",
+    "navidiku.rs", "imenik.rs", "halooglasi.com", "kupujemprodajem.com",
+    "oglasi.rs", "mojgrad.rs", "balkan-directory.com"
 }
 
 
@@ -68,6 +74,28 @@ def is_disallowed_domain(domain: str) -> bool:
         return True
     for dis in DISALLOWED_DOMAINS:
         if d == dis or d.endswith("." + dis):
+            return True
+    return False
+
+
+def is_excluded_brand(text_or_lead, exclude_brands: list[str] | str | None = None) -> bool:
+    """Checks whether a company name, domain, or lead matches any excluded brand."""
+    if not exclude_brands:
+        return False
+    if isinstance(exclude_brands, str):
+        excludes = [b.strip().lower() for b in re.split(r'[,;|]', exclude_brands) if b.strip()]
+    else:
+        excludes = [str(b).strip().lower() for b in exclude_brands if str(b).strip()]
+    if not excludes:
+        return False
+
+    if isinstance(text_or_lead, dict):
+        haystack = f"{text_or_lead.get('company', '')} {text_or_lead.get('company_name', '')} {text_or_lead.get('domain', '')}".lower()
+    else:
+        haystack = str(text_or_lead).lower()
+
+    for ex in excludes:
+        if ex and ex in haystack:
             return True
     return False
 
@@ -769,7 +797,7 @@ async def scrape_company_data(base_url: str, p_browser=None) -> dict:
 # 2. Google Maps B2B Scraper Tool
 # ---------------------------------------------------------------------------
 
-async def scrape_google_maps_b2b(query: str, target_leads: int = 10) -> list[dict]:
+async def scrape_google_maps_b2b(query: str, target_leads: int = 10, exclude_brands: list[str] | str | None = None) -> list[dict]:
     """Searches Google Maps for local/regional B2B businesses, dealers, physical warehouses,
     extracts: company_name, website_url, domain, phone, address, and category.
     """
@@ -829,6 +857,9 @@ async def scrape_google_maps_b2b(query: str, target_leads: int = 10) -> list[dic
                     if domain and is_disallowed_domain(domain):
                         domain = None
                         website = None
+
+                    if is_excluded_brand({"company": name, "domain": domain or ""}, exclude_brands):
+                        continue
 
                     # Auto-Resolve missing domain via fast DuckDuckGo fallback
                     if not domain:
@@ -1009,7 +1040,7 @@ def get_desktop_dir() -> str:
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
 
 
-def save_leads_to_excel_and_csv(leads: list[dict], excel_file: str = None, csv_file: str = None) -> tuple[str, str]:
+def save_leads_to_excel_and_csv(leads: list[dict], excel_file: str = None, csv_file: str = None, exclude_brands: list[str] | str | None = None) -> tuple[str, str]:
     """Saves or appends leads to both a formatted Excel (.xlsx) file and a CSV file using the 12-column schema."""
     output_dir = os.environ.get("LEADDIRECT_OUTPUT_DIR") or os.path.join(get_desktop_dir(), "LeadDirect_Leads")
     os.makedirs(output_dir, exist_ok=True)
@@ -1017,11 +1048,11 @@ def save_leads_to_excel_and_csv(leads: list[dict], excel_file: str = None, csv_f
     excel_path = excel_file or os.environ.get("LEADDIRECT_EXCEL_OUTPUT") or os.path.join(output_dir, "LeadDirect_B2B_Leads.xlsx")
     csv_path = csv_file or os.environ.get("LEADDIRECT_CSV_OUTPUT") or os.path.join(output_dir, "leads_output.csv")
 
-    upsert_lead_to_excel_and_csv(leads, excel_path=excel_path, csv_path=csv_path)
+    upsert_lead_to_excel_and_csv(leads, excel_path=excel_path, csv_path=csv_path, exclude_brands=exclude_brands)
     return excel_path, csv_path
 
 
-def upsert_lead_to_excel_and_csv(leads_or_lead: list[dict] | dict, excel_path: str = None, csv_path: str = None) -> tuple[str, str]:
+def upsert_lead_to_excel_and_csv(leads_or_lead: list[dict] | dict, excel_path: str = None, csv_path: str = None, exclude_brands: list[str] | str | None = None) -> tuple[str, str]:
     """Upserts and merges lead fields into matching Domain row in Excel and CSV using the 12-column schema."""
     output_dir = os.environ.get("LEADDIRECT_OUTPUT_DIR") or os.path.join(get_desktop_dir(), "LeadDirect_Leads")
     os.makedirs(output_dir, exist_ok=True)
@@ -1031,6 +1062,8 @@ def upsert_lead_to_excel_and_csv(leads_or_lead: list[dict] | dict, excel_path: s
 
     leads = leads_or_lead if isinstance(leads_or_lead, list) else [leads_or_lead]
     leads = [l for l in leads if not (l.get("domain") and is_disallowed_domain(l.get("domain")))]
+    if exclude_brands:
+        leads = [l for l in leads if not is_excluded_brand(l, exclude_brands)]
     today_str = str(datetime.date.today())
 
     # --- 1. Update / Merge Excel ---

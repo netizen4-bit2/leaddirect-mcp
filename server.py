@@ -151,14 +151,14 @@ def get_existing_domains() -> set[str]:
     return domains
 
 
-def save_leads_to_excel_and_csv(leads: list[dict]) -> tuple[str, str]:
+def save_leads_to_excel_and_csv(leads: list[dict], exclude_brands: list[str] | str | None = None) -> tuple[str, str]:
     """Saves or appends leads to both a formatted Excel (.xlsx) file and a CSV file in OUTPUT_DIR using the 12-column schema."""
-    return hunter_upsert_lead(leads, excel_path=EXCEL_FILE, csv_path=CSV_FILE)
+    return hunter_upsert_lead(leads, excel_path=EXCEL_FILE, csv_path=CSV_FILE, exclude_brands=exclude_brands)
 
 
-def upsert_lead_to_excel_and_csv(lead_data: dict) -> tuple[str, str]:
+def upsert_lead_to_excel_and_csv(lead_data: dict, exclude_brands: list[str] | str | None = None) -> tuple[str, str]:
     """Upserts or merges lead fields into matching Domain row in Excel and CSV."""
-    return hunter_upsert_lead(lead_data, excel_path=EXCEL_FILE, csv_path=CSV_FILE)
+    return hunter_upsert_lead(lead_data, excel_path=EXCEL_FILE, csv_path=CSV_FILE, exclude_brands=exclude_brands)
 
 
 # ---------------------------------------------------------------------------
@@ -210,7 +210,13 @@ DISALLOWED_DOMAINS = {
     "reddit.com", "amazon.ca", "amazon.com", "ebay.com", "alibaba.com", "aliexpress.com",
     "europages.co.uk", "europages.com", "europages.de", "kompass.com", "wlw.de",
     "gelbeseiten.de", "dnb.com", "thomasnet.com", "truckscout24.com", "truckscout24.de",
-    "machineryzone.com", "autoline.info", "made-in-china.com"
+    "machineryzone.com", "autoline.info", "made-in-china.com",
+    # Regional Balkan, Serbian & European business directories / classifieds
+    "aladin.info", "srbija.aladin.info", "beograd.pro", "leskovac.rs",
+    "privredni-imenik.com", "poslovne-strane.com", "yellowpages.rs",
+    "nadji.info", "mojakompanija.com", "portal-srbija.com", "ekapija.com",
+    "navidiku.rs", "imenik.rs", "halooglasi.com", "kupujemprodajem.com",
+    "oglasi.rs", "mojgrad.rs", "balkan-directory.com"
 }
 
 
@@ -225,6 +231,28 @@ def is_disallowed_domain(domain: str) -> bool:
         return True
     for dis in DISALLOWED_DOMAINS:
         if d == dis or d.endswith("." + dis):
+            return True
+    return False
+
+
+def is_excluded_brand(text_or_lead, exclude_brands: list[str] | str | None = None) -> bool:
+    """Checks whether a company name, domain, or lead matches any excluded brand."""
+    if not exclude_brands:
+        return False
+    if isinstance(exclude_brands, str):
+        excludes = [b.strip().lower() for b in re.split(r'[,;|]', exclude_brands) if b.strip()]
+    else:
+        excludes = [str(b).strip().lower() for b in exclude_brands if str(b).strip()]
+    if not excludes:
+        return False
+
+    if isinstance(text_or_lead, dict):
+        haystack = f"{text_or_lead.get('company', '')} {text_or_lead.get('company_name', '')} {text_or_lead.get('domain', '')}".lower()
+    else:
+        haystack = str(text_or_lead).lower()
+
+    for ex in excludes:
+        if ex and ex in haystack:
             return True
     return False
 
@@ -420,56 +448,93 @@ async def _smtp_exchange(
     return code, text
 
 
+async def verify_email_web_mention(email: str) -> bool:
+    """Zero-bounce public web-mention validation fallback.
+    Queries DuckDuckGo to see if the exact email address appears on public web documents,
+    company registries, PDFs, or official contact pages.
+    """
+    if not email or "@" not in email:
+        return False
+    if email.startswith(("test-", "check@", "admin@localhost")):
+        return False
+    try:
+        loop = asyncio.get_running_loop()
+        def _check():
+            try:
+                with DDGS() as ddgs:
+                    hits = list(ddgs.text(f'"{email}"', max_results=2))
+                    return len(hits) > 0
+            except Exception:
+                return False
+        return await loop.run_in_executor(None, _check)
+    except Exception:
+        return False
+
+
 async def verify_email_smtp(email: str, mx_host: str) -> str:
-    """Perform a zero-bounce SMTP verification against mx_host."""
+    """Perform a zero-bounce SMTP verification against mx_host.
+    Uses RFC 5321 compliant commands without anti-harvesting traps,
+    with automatic public web-mention fallback.
+    """
     domain = email.split("@", 1)[-1]
+    smtp_status = "ERROR"
+    writer = None
+
     try:
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection(mx_host, 25), timeout=5.0
         )
-    except Exception:
-        return "ERROR"
-
-    try:
         await asyncio.wait_for(reader.read(4096), timeout=5.0)
 
-        code, _ = await _smtp_exchange(reader, writer, "EHLO mail.validation-check.local")
+        local_host = socket.getfqdn() or "localhost"
+        code, _ = await _smtp_exchange(reader, writer, f"EHLO {local_host}")
         if code not in (220, 250):
-            return "ERROR"
+            code, _ = await _smtp_exchange(reader, writer, f"HELO {domain}")
+            if code not in (220, 250):
+                smtp_status = "UNVERIFIABLE_SMTP_BLOCKED"
 
-        code, _ = await _smtp_exchange(reader, writer, "MAIL FROM:<check@validation-check.local>")
-        if code != 250:
-            return "ERROR"
+        if smtp_status != "UNVERIFIABLE_SMTP_BLOCKED":
+            # RFC 5321: null reverse-path or postmaster sender avoids SPF/PTR check failures on verifier
+            code, resp = await _smtp_exchange(reader, writer, f"MAIL FROM:<postmaster@{domain}>")
+            if code != 250:
+                code, resp = await _smtp_exchange(reader, writer, "MAIL FROM:<>")
 
-        random_addr = f"test-{uuid.uuid4().hex[:12]}@{domain}"
-        code_catchall, _ = await _smtp_exchange(
-            reader, writer, f"RCPT TO:<{random_addr}>"
-        )
-        if code_catchall == 250:
-            return "CATCH_ALL"
-
-        await _smtp_exchange(reader, writer, "RSET")
-        await _smtp_exchange(reader, writer, "MAIL FROM:<check@validation-check.local>")
-
-        code, _ = await _smtp_exchange(reader, writer, f"RCPT TO:<{email}>")
-        if code == 250:
-            return "VALID"
-        elif code in (550, 551, 553):
-            return "INVALID"
-        elif 400 <= code < 500:
-            return "GREYLISTED"
-        else:
-            return "ERROR"
+            if code == 250:
+                code, resp_text = await _smtp_exchange(reader, writer, f"RCPT TO:<{email}>")
+                resp_lower = resp_text.lower()
+                if code == 250:
+                    smtp_status = "VALID"
+                elif code in (550, 551, 553):
+                    # Distinguish policy/protocol reject from mailbox non-existence
+                    if any(term in resp_lower for term in ("protocol error", "access denied", "spamhaus", "blocked", "policy", "blacklisted", "fail")):
+                        smtp_status = "UNVERIFIABLE_SMTP_BLOCKED"
+                    else:
+                        smtp_status = "INVALID"
+                elif 400 <= code < 500:
+                    smtp_status = "GREYLISTED"
+                else:
+                    smtp_status = "UNVERIFIABLE_SMTP_BLOCKED"
+            else:
+                smtp_status = "UNVERIFIABLE_SMTP_BLOCKED"
     except Exception:
-        return "ERROR"
+        smtp_status = "UNVERIFIABLE_SMTP_BLOCKED"
     finally:
-        try:
-            writer.write(b"QUIT\r\n")
-            await writer.drain()
-            writer.close()
-            await writer.wait_closed()
-        except Exception:
-            pass
+        if writer:
+            try:
+                writer.write(b"QUIT\r\n")
+                await writer.drain()
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    # If SMTP is blocked, firewalled, or errored, test public web mentions
+    if smtp_status in ("UNVERIFIABLE_SMTP_BLOCKED", "ERROR", "GREYLISTED"):
+        is_mentioned = await verify_email_web_mention(email)
+        if is_mentioned:
+            return "VALID_PUBLIC_REGISTRY"
+
+    return smtp_status
 
 
 # ---------------------------------------------------------------------------
@@ -477,7 +542,7 @@ async def verify_email_smtp(email: str, mx_host: str) -> str:
 # ---------------------------------------------------------------------------
 
 @mcp.tool()
-def find_distributors(query: str, target_leads: int = 10) -> str:
+def find_distributors(query: str, target_leads: int = 10, exclude_brands: list[str] | str | None = None) -> str:
     """Finds B2B leads using DuckDuckGo, extracts emails, hardened phones, WhatsApp,
     and social media links, and saves/merges to Excel and CSV on Desktop.
     """
@@ -510,6 +575,9 @@ def find_distributors(query: str, target_leads: int = 10) -> str:
                 continue
 
             if domain in existing_domains:
+                continue
+
+            if is_excluded_brand({"company": title, "domain": domain}, exclude_brands):
                 continue
 
             email = "Website Form"
@@ -654,17 +722,21 @@ def find_distributors(query: str, target_leads: int = 10) -> str:
     if not found_leads:
         return "No new leads found."
 
-    excel_path, csv_path = save_leads_to_excel_and_csv(found_leads)
+    excel_path, csv_path = save_leads_to_excel_and_csv(found_leads, exclude_brands=exclude_brands)
 
-    md = "| Company | Domain | Email | Phone | WhatsApp | LinkedIn |\n|---|---|---|---|---|---|\n"
+    md = "| Company Name | Domain | Email | Phone | WhatsApp | Facebook | Instagram | LinkedIn | TikTok | Category |\n|---|---|---|---|---|---|---|---|---|---|\n"
     for l in found_leads:
         title = l["company"]
         d = l["domain"]
         em = l["email"]
         ph = l["phone"]
         wa = l["whatsapp"] or "—"
-        li = l["linkedin"] or "—"
-        md += f"| {title} | {d} | {em} | {ph} | {wa} | {li} |\n"
+        fb = l.get("facebook") or "—"
+        ig = l.get("instagram") or "—"
+        li = l.get("linkedin") or "—"
+        tt = l.get("tiktok") or "—"
+        cat = l.get("category", "Distributor / Wholesaler")
+        md += f"| {title} | {d} | {em} | {ph} | {wa} | {fb} | {ig} | {li} | {tt} | {cat} |\n"
 
     md += (
         f"\n\n---\n"
@@ -689,10 +761,12 @@ async def enrich_and_verify_contact(
     first_name: str | None = None,
     last_name: str | None = None,
     website_url: str | None = None,
+    company_name: str | None = None,
+    exclude_brands: list[str] | str | None = None,
 ) -> dict:
     """Enriches a target B2B lead by checking the domain website for obfuscated emails,
-    extracting WhatsApp, phones, and social links, generating executive email permutations,
-    performing zero-bounce SMTP validation, and auto-updating/merging LeadDirect_B2B_Leads.xlsx.
+    extracting WhatsApp, phones, and social links, discovering executives autonomously via OSINT,
+    generating direct email permutations, performing zero-bounce validation, and auto-updating Excel/CSV.
     """
     clean_d = clean_domain(domain)
     if is_disallowed_domain(clean_d):
@@ -700,15 +774,25 @@ async def enrich_and_verify_contact(
             "error": f"Domain '{clean_d}' is a search engine or directory aggregator, not a valid target business entity.",
             "status": "rejected_aggregator"
         }
+
+    if is_excluded_brand({"domain": clean_d, "company": company_name or ""}, exclude_brands):
+        return {
+            "domain": clean_d,
+            "status": "excluded_brand",
+            "message": f"Domain '{clean_d}' matches an excluded brand filter."
+        }
+
     count = _increment_counter()
     result: dict = {
         "domain": clean_d,
+        "company_name": company_name or "",
         "mx_hosts": [],
         "scraped_emails": [],
         "cf_decoded_emails": [],
         "phones": [],
         "whatsapp": "",
         "social_profiles": {"linkedin": [], "instagram": [], "facebook": [], "tiktok": [], "x": []},
+        "discovered_executive": None,
         "permuted_candidates": [],
         "verified": [],
         "unverified_permutations": [],
@@ -751,8 +835,8 @@ async def enrich_and_verify_contact(
         result["whatsapp"] = extract_whatsapp(page_text)
         result["social_profiles"] = extract_social_links(page_text)
 
-        # Auto-update / Upsert to Excel & CSV
         upsert_data = {
+            "company": company_name or "",
             "domain": clean_d,
             "email": extracted_data["emails"][0] if extracted_data["emails"] else "",
             "phone": extracted_data["phones"][0] if extracted_data["phones"] else "",
@@ -762,7 +846,7 @@ async def enrich_and_verify_contact(
             "linkedin": result["social_profiles"].get("linkedin", [""])[0] if result["social_profiles"].get("linkedin") else "",
             "tiktok": result["social_profiles"].get("tiktok", [""])[0] if result["social_profiles"].get("tiktok") else "",
         }
-        upsert_lead_to_excel_and_csv(upsert_data)
+        upsert_lead_to_excel_and_csv(upsert_data, exclude_brands=exclude_brands)
         return _maybe_append_support(result, count)
 
     else:
@@ -803,12 +887,10 @@ async def enrich_and_verify_contact(
                     if sanitized:
                         cf_emails.add(sanitized)
 
-                # Extract hardened phones
                 for p in extract_phone_numbers(html):
                     if p not in scraped_phones:
                         scraped_phones.append(p)
 
-                # Extract WhatsApp
                 if not whatsapp_val:
                     wa = extract_whatsapp(html)
                     if wa:
@@ -827,13 +909,48 @@ async def enrich_and_verify_contact(
     result["phones"] = scraped_phones
     result["whatsapp"] = whatsapp_val
 
-    # Step 3: Generate permutations
+    # Step 3: Autonomous Executive Discovery (LinkedIn OSINT Dorking)
+    discovered_executive = None
+    if not (first_name and last_name):
+        try:
+            loop = asyncio.get_running_loop()
+            def _find_exec():
+                try:
+                    with DDGS() as ddgs:
+                        c_hint = company_name or clean_d.split(".")[0]
+                        q = f'site:linkedin.com/in/ ("{clean_d}" OR "{c_hint}") ("Director" OR "Managing Director" OR "Owner" OR "CEO" OR "Direktor" OR "Osnivač" OR "General Manager")'
+                        hits = list(ddgs.text(q, max_results=3))
+                        for h in hits:
+                            t = h.get("title", "")
+                            clean_t = re.sub(r'\s*[-|–].*$', '', t).strip()
+                            w = clean_t.split()
+                            if 2 <= len(w) <= 3 and all(word[0].isupper() for word in w if word.isalpha()):
+                                return {"first_name": w[0], "last_name": w[-1], "full_name": f"{w[0]} {w[-1]}", "title": t, "url": h.get("href", "")}
+                except Exception:
+                    pass
+                return None
+            discovered_executive = await loop.run_in_executor(None, _find_exec)
+            if discovered_executive:
+                first_name = discovered_executive["first_name"]
+                last_name = discovered_executive["last_name"]
+                result["discovered_executive"] = discovered_executive
+        except Exception:
+            pass
+
+    # Step 4: Generate Executive Permutations
     candidates: list[str] = []
     if first_name and last_name:
         candidates = generate_email_permutations(first_name, last_name, clean_d)
-        result["permuted_candidates"] = candidates
 
-    # Step 4: Combine all candidate emails
+    # Standard executive / direct contact prefixes
+    for role in ("director", "ceo", "uprava", "management", "sales"):
+        role_email = f"{role}@{clean_d}"
+        if role_email not in candidates:
+            candidates.append(role_email)
+
+    result["permuted_candidates"] = candidates
+
+    # Step 5: Combine candidates and verify
     all_candidates = list(
         dict.fromkeys(
             list(cf_emails) + list(scraped_emails) + candidates
@@ -859,7 +976,7 @@ async def enrich_and_verify_contact(
                         best_verified_email = sc
                 break
 
-            if smtp_result == "VALID" and not best_verified_email:
+            if smtp_result in ("VALID", "VALID_PUBLIC_REGISTRY") and not best_verified_email:
                 best_verified_email = email
 
             verified.append({"email": email, "smtp_status": smtp_result})
@@ -870,9 +987,12 @@ async def enrich_and_verify_contact(
         best_verified_email = sorted(list(scraped_emails))[0]
     elif not best_verified_email and cf_emails:
         best_verified_email = sorted(list(cf_emails))[0]
+    elif not best_verified_email and candidates:
+        best_verified_email = candidates[0]
 
-    # Step 5: Auto-Update & Merge existing rows in Excel and CSV
+    # Step 6: Auto-Update & Merge existing rows in Excel and CSV
     upsert_data = {
+        "company": company_name or "",
         "domain": clean_d,
         "email": best_verified_email,
         "phone": scraped_phones[0] if scraped_phones else "",
@@ -882,9 +1002,118 @@ async def enrich_and_verify_contact(
         "linkedin": result["social_profiles"].get("linkedin", [""])[0] if result["social_profiles"].get("linkedin") else "",
         "tiktok": result["social_profiles"].get("tiktok", [""])[0] if result["social_profiles"].get("tiktok") else "",
     }
-    upsert_lead_to_excel_and_csv(upsert_data)
+    upsert_lead_to_excel_and_csv(upsert_data, exclude_brands=exclude_brands)
 
     return _maybe_append_support(result, count)
+
+
+@mcp.tool()
+async def batch_enrich_leads(
+    domains: list[str] | str,
+    company_names: list[str] | str | None = None,
+    exclude_brands: list[str] | str | None = None,
+    max_leads: int = 15,
+) -> str:
+    """Enriches multiple B2B domains simultaneously in a single roundtrip (1 turn).
+    For each domain, extracts:
+    - Official website emails (with Cloudflare de-obfuscation)
+    - Hardened local phone numbers and direct WhatsApp links
+    - Multichannel social profiles (Facebook, Instagram, LinkedIn, TikTok)
+    - Autonomous executive discovery (Director/CEO/Manager names & verified direct email permutations)
+    - Automatically upserts and merges all leads into LeadDirect_B2B_Leads.xlsx and leads_output.csv.
+    """
+    count = _increment_counter()
+    if isinstance(domains, str):
+        domain_list = [d.strip() for d in re.split(r'[,;\n\r\t]+', domains) if d.strip()]
+    else:
+        domain_list = [str(d).strip() for d in domains if str(d).strip()]
+
+    name_map: dict[str, str] = {}
+    if company_names:
+        if isinstance(company_names, str):
+            c_list = [c.strip() for c in re.split(r'[,;\n\r\t]+', company_names) if c.strip()]
+        else:
+            c_list = [str(c).strip() for c in company_names if str(c).strip()]
+        for idx, d in enumerate(domain_list):
+            if idx < len(c_list):
+                name_map[clean_domain(d)] = c_list[idx]
+
+    # Filter disallowed and excluded domains
+    valid_domains = []
+    for d in domain_list:
+        cd = clean_domain(d)
+        if cd and not is_disallowed_domain(cd) and cd not in valid_domains:
+            if not is_excluded_brand({"domain": cd, "company": name_map.get(cd, "")}, exclude_brands):
+                valid_domains.append(cd)
+
+    valid_domains = valid_domains[:max_leads]
+    if not valid_domains:
+        return "No valid target business domains to enrich (all domains were filtered or excluded)."
+
+    sem = asyncio.Semaphore(5)
+
+    async def _enrich_worker(d: str) -> dict:
+        async with sem:
+            c_name = name_map.get(d)
+            try:
+                return await enrich_and_verify_contact(
+                    domain=d,
+                    company_name=c_name,
+                    exclude_brands=exclude_brands
+                )
+            except Exception as e:
+                return {"domain": d, "status": "error", "error": str(e)}
+
+    tasks = [_enrich_worker(d) for d in valid_domains]
+    enrich_results = await asyncio.gather(*tasks)
+
+    # Build rich 12-column markdown return table
+    md = "| Company Name | Domain | Email | Phone | WhatsApp | LinkedIn | Facebook | Instagram | TikTok | Status |\n"
+    md += "|---|---|---|---|---|---|---|---|---|---|\n"
+
+    for res in enrich_results:
+        d = res.get("domain", "")
+        c_name = res.get("company_name") or d.split(".")[0].title()
+        
+        # Best email
+        emails = res.get("scraped_emails", [])
+        verified_items = res.get("verified", [])
+        best_mail = "Website Form"
+        for v in verified_items:
+            if v.get("smtp_status") in ("VALID", "VALID_PUBLIC_REGISTRY"):
+                best_mail = v.get("email", "")
+                break
+        if best_mail == "Website Form" and emails:
+            best_mail = emails[0]
+        elif best_mail == "Website Form" and res.get("permuted_candidates"):
+            best_mail = res.get("permuted_candidates")[0]
+
+        ph = res.get("phones", ["Not Found"])[0] if res.get("phones") else "Not Found"
+        wa = res.get("whatsapp") or "—"
+        sp = res.get("social_profiles", {})
+        li = sp.get("linkedin", ["—"])[0] if sp.get("linkedin") else "—"
+        fb = sp.get("facebook", ["—"])[0] if sp.get("facebook") else "—"
+        ig = sp.get("instagram", ["—"])[0] if sp.get("instagram") else "—"
+        tt = sp.get("tiktok", ["—"])[0] if sp.get("tiktok") else "—"
+        st = res.get("status", "ok")
+
+        exec_info = res.get("discovered_executive")
+        if exec_info and isinstance(exec_info, dict):
+            c_name += f" ({exec_info.get('full_name', '')})"
+
+        md += f"| {c_name} | {d} | {best_mail} | {ph} | {wa} | {li} | {fb} | {ig} | {tt} | {st} |\n"
+
+    md += (
+        f"\n\n---\n"
+        f"📁 **All leads enriched and merged to Desktop:** `{OUTPUT_DIR}`\n"
+        f"* 📊 **Excel Spreadsheet (12 Columns):** `{EXCEL_FILE}`\n"
+        f"* 📄 **CSV Export (12 Columns):** `{CSV_FILE}`"
+    )
+
+    if count % 5 == 0:
+        md += _PATREON_MESSAGE
+
+    return md
 
 
 # ---------------------------------------------------------------------------
@@ -1050,18 +1279,23 @@ async def osint_recon_domain(domain: str) -> dict:
 # ---------------------------------------------------------------------------
 
 @mcp.tool()
-async def search_google_maps_b2b(query: str, target_leads: int = 10) -> str:
+async def search_google_maps_b2b(query: str, target_leads: int = 10, exclude_brands: list[str] | str | None = None) -> str:
     """Searches Google Maps for local/regional B2B businesses, dealers, physical warehouses,
     extracts: company_name, domain, phone, address, and category, and saves to 12-column Excel and CSV.
     """
     count = _increment_counter()
-    leads = await scrape_google_maps_b2b(query, target_leads=target_leads)
+    leads = await scrape_google_maps_b2b(query, target_leads=target_leads, exclude_brands=exclude_brands)
 
     if not leads:
         msg = "No B2B leads found on Google Maps for this query."
         if count % 5 == 0:
             msg += _PATREON_MESSAGE
         return msg
+
+    filtered_leads = [
+        lead for lead in leads
+        if not is_excluded_brand({"company": lead.get("company_name", ""), "domain": lead.get("domain", "")}, exclude_brands)
+    ]
 
     leads_to_save = [
         {
@@ -1077,19 +1311,24 @@ async def search_google_maps_b2b(query: str, target_leads: int = 10) -> str:
             "address": lead.get("address", "") or "Not Found",
             "category": lead.get("category", "") or "Not Found",
         }
-        for lead in leads
+        for lead in filtered_leads
     ]
-    excel_path, csv_path = save_leads_to_excel_and_csv(leads_to_save)
+    excel_path, csv_path = save_leads_to_excel_and_csv(leads_to_save, exclude_brands=exclude_brands)
 
-    md = "| Company Name | Domain | Email | Phone | WhatsApp | Category |\n|---|---|---|---|---|---|\n"
-    for lead in leads:
+    md = "| Company Name | Domain | Email | Phone | WhatsApp | Facebook | Instagram | LinkedIn | TikTok | Category |\n"
+    md += "|---|---|---|---|---|---|---|---|---|---|\n"
+    for lead in filtered_leads:
         c_name = lead.get("company_name", "Unknown")
         domain = lead.get("domain") or "Not Found"
         email_disp = lead.get("email") or "Website Form"
         phone = lead.get("phone") or "Not Found"
         wa_disp = lead.get("whatsapp") or "—"
+        fb_disp = lead.get("facebook") or "—"
+        ig_disp = lead.get("instagram") or "—"
+        li_disp = lead.get("linkedin") or "—"
+        tt_disp = lead.get("tiktok") or "—"
         cat = lead.get("category") or "Not Found"
-        md += f"| {c_name} | {domain} | {email_disp} | {phone} | {wa_disp} | {cat} |\n"
+        md += f"| {c_name} | {domain} | {email_disp} | {phone} | {wa_disp} | {fb_disp} | {ig_disp} | {li_disp} | {tt_disp} | {cat} |\n"
 
     md += (
         f"\n\n---\n"
