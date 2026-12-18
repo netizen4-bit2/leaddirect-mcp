@@ -81,7 +81,7 @@ LeadDirect exposes four native MCP tools powered by a **2-Tier Hybrid Scraping W
 ### 2. Manual Installation
 Clone the repository, install Python dependencies, and install the headless browser binary for Playwright:
 ```bash
-git clone https://github.com/netizen4-bit/leaddirect-mcp.git
+git clone https://github.com/netizen4-bit2/leaddirect-mcp.git
 cd leaddirect-mcp
 pip install -r requirements.txt
 playwright install chromium
@@ -93,7 +93,7 @@ If you are using Google Antigravity, you can install and configure LeadDirect MC
 ````markdown
 Install and configure the LeadDirect MCP server into my Antigravity setup:
 
-1. Clone or pull the repository from https://github.com/netizen4-bit/leaddirect-mcp into a permanent directory at `~/.gemini/antigravity/leaddirect-mcp`.
+1. Clone or pull the repository from https://github.com/netizen4-bit2/leaddirect-mcp into a permanent directory at `~/.gemini/antigravity/leaddirect-mcp`.
 2. Automatically install all missing Python dependencies from `requirements.txt` (`pip install -r requirements.txt`) and ensure Playwright Chromium is installed (`playwright install chromium`).
 3. Register the server in Antigravity's global MCP configuration (`~/.gemini/config/mcp_config.json`):
    - Server name: `leaddirect`
@@ -126,6 +126,16 @@ Executes targeted, multi-query distributor discovery batches directly and export
 python run_search.py
 ```
 *(Results are automatically saved to `output/leads_output.csv`)*.
+
+---
+
+## 🖥️ Use ALP AI Agentic Terminal for Local Workflow
+
+Prefer a sovereign desktop interface without manual JSON configuration? You can run **LeadDirect-MCP** directly inside **[ALP (Agentic Local Processing) Terminal](https://github.com/netizen4-bit2/alpai)**:
+
+* **Zero-Setup FastMCP Auto-Installer:** Simply paste `https://github.com/netizen4-bit2/leaddirect-mcp` into ALP's 1-Click FastMCP Auto-Installer to load all B2B lead generation tools instantly.
+* **Sovereign & Local-First:** Connects local Ollama models or cloud LLMs (Gemini, DeepSeek, Groq, OpenRouter) directly to live OSINT recon and SMTP verification with zero telemetry and zero Docker overhead.
+* 🔗 **[Download ALP Terminal v1.8 (Windows Setup & macOS DMG)](https://github.com/netizen4-bit2/alpai/releases/tag/v1.8)**
 
 ---
 
@@ -165,8 +175,8 @@ LeadDirect includes native Agent Skills under `skills/`:
 
 To install the skills directly into Claude Code or compatible agents:
 ```bash
-npx skills add netizen4-bit/leaddirect-mcp --skill b2b-lead-scout
-npx skills add netizen4-bit/leaddirect-mcp --skill osint-lead-enrichment
+npx skills add netizen4-bit2/leaddirect-mcp --skill b2b-lead-scout
+npx skills add netizen4-bit2/leaddirect-mcp --skill osint-lead-enrichment
 ```
 
 ---
